@@ -1,0 +1,23 @@
+# PlatformIO
+.pio/
+.pioenvs/
+.piolibdeps/
+
+# ESP-IDF / ESP32
+sdkconfig
+sdkconfig.*
+managed_components/
+
+# Build output
+build/
+bin/
+
+# IDEs
+.vscode/
+.idea/
+
+# Compiled files
+*.o
+*.elf
+*.bin
+*.map
