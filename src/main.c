@@ -3,6 +3,9 @@
 #include "driver/i2c_master.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "esp_timer.h"
+#include "math.h"
+#include "stdlib.h"
 
 /*ToDo:
  - Change sleep time. Likely no sleep time only interupt when change detected
@@ -25,7 +28,7 @@ static const gpio_num_t i2c_sda_pin = 21; //Data pin
 static const gpio_num_t i2c_scl_pin = 22; //Clock pin
 static const uint8_t i2c_glitch_ignore_cnt = 7; //Standard number 
 static const uint16_t MPU6500_I2C_ADDR = 0x68; 
-static const uint32_t MPU6500_scl_speed = 100000; //100kHz
+static const uint32_t MPU6500_scl_speed = 1000000; //100kHz
 
 //Calibration Variables
 
@@ -34,18 +37,20 @@ static float gyroYoffset = -205;
 static float gyroZoffset = 121;
 static float gravityUnit;
 
-static const uint32_t sleep_time_ms = 500; //CHANGE LATER
+//static const uint32_t sleep_time_ms = 500; //CHANGE LATER
 
 
-//static const currentXAngle;
-
+static float currentXAngle;
+static int lastReadTime;
+static float currentAngleArr[3];
 //----------------------------------------------------
 //                  Function Declerations
 //----------------------------------------------------
 
 void gyroConversion(float gyroArr[3]);
 void accConversion(float accArr[3]);
-void currentAngle(float currentXAngle, float changeAngle);
+void currentAngle(float angularVelocity[3]);
+float gravityVector(float accArr[3]);
 
 //----------------------------------------------------
 //                  Running logic
@@ -137,13 +142,15 @@ void app_main() {
     accXAvg = accumulatedXAcc/calibrationCount;
     accYAvg = accumulatedYAcc/calibrationCount;
     accZAvg = accumulatedZAcc/calibrationCount;
-    gravityUnit = 1/(accXAvg + accYAvg + accZAvg);
-    printf("X Gyro: %f | Y Gyro: %f | Z Gyro: %f \n", gyroXoffset, gyroYoffset, gyroZoffset);
+    float avgAccArr[] = {accXAvg, accYAvg, accZAvg};
+    gravityUnit =  1/gravityVector(avgAccArr);
 
-    //Superloop
+    int stableAccLength = 0;
+
+    //----------------------------------------------------
+    //                  Superloop
+    //----------------------------------------------------
     while (1){
-        vTaskDelay(sleep_time_ms / portTICK_PERIOD_MS);
-
         esp_ret = i2c_master_transmit_receive(MPU6500_dev, &startingReg, 1, data, 14, -1);
         if(esp_ret != ESP_OK){
             printf("Error; Failed to read IMU \n");
@@ -166,14 +173,30 @@ void app_main() {
         float accArr[3] = {(float)xAcc, (float)yAcc, (float)zAcc};
         gyroConversion(gyroArr);
         accConversion(accArr);
+        currentAngle(gyroArr);
 
-
-        float totalGrav = (xAcc * gravityUnit) + (yAcc * gravityUnit) + (zAcc * gravityUnit);
-
+        float totalGrav = gravityVector(accArr);
+        double roundGrav = (round(totalGrav * 5))/5; //Round gravity to the nearest 0.1
+        if(roundGrav == 1){
+            stableAccLength++;
+        }
+        else{
+            stableAccLength = 0;
+            printf("Reset, Grav total is: %f, %f, %f \n", totalGrav, gravityUnit, gravityVector(accArr));
+        }
+        //If drone hasnt moved in 100 runs of this code, assume its not moving
+        if(stableAccLength == 100){
+            int xAngle = accArr[0] * 90;
+            printf("x axis angle is %d \n", xAngle);
+            stableAccLength = 0;
+        }
+        /*
         printf("X Accelerometer: %f  | Y Accelerometer: %f  |Z Accelerometer: %f  \n", accArr[0], accArr[1], accArr[2]);
         printf("Total gravity: %f \n", totalGrav);
         printf("Temp: %f \n", temp);
-        printf("X Gyro: %f | Y Gyro: %f | Z Gyro: %f \n", gyroArr[0], gyroArr[1], gyroArr[2]);
+        printf("X Angle: %f \n", currentAngleArr[0]);
+        */
+        //printf("X Angle: %f | Y Angle: %f | Z Angle: %f \n", currentAngleArr[0], currentAngleArr[1], currentAngleArr[2]);
     }
 }
 
@@ -195,7 +218,17 @@ void accConversion(float accArr[3]){
     return;
 }
 
-/*
-void currentAngle(float currentAngle, float changeAngle){
-    esp_timer_get_time();
-}*/
+
+void currentAngle(float angularVelocity[3]){
+    float timeSinceRead =  esp_timer_get_time() - lastReadTime;
+    lastReadTime = esp_timer_get_time();
+    timeSinceRead = timeSinceRead / 1000000; //convert time to seconds
+    currentAngleArr[0] = currentAngleArr[0] + angularVelocity[0] * timeSinceRead;
+    currentAngleArr[1] = currentAngleArr[1] + angularVelocity[1] * timeSinceRead;
+    currentAngleArr[2] = currentAngleArr[2] + angularVelocity[2] * timeSinceRead;
+}
+
+float gravityVector(float accArr[3]){
+    float gravityUnit =  sqrt(sqrt(pow(accArr[0], 2) + pow(accArr[1],2)) + pow(accArr[2],2));//Gravity vector from x,y,z
+    return gravityUnit;
+}
